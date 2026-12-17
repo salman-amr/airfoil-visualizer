@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Airfoil Visualizer</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; background:#080c14; color:#e6edf3; font-family:system-ui,sans-serif; }
+  header { padding:20px 16px 8px; text-align:center; }
+  h1 { margin:0; font-size:26px; }
+  header p { margin:6px 0 0; color:#8b98a9; }
+  main { max-width:1200px; margin:auto; padding:16px; display:grid; gap:16px; grid-template-columns:minmax(0,1fr) 320px; }
+  @media (max-width:800px) { main { grid-template-columns:minmax(0,1fr); } }
+  .card { background:#101826; border:1px solid #223047; border-radius:14px; padding:16px; }
+  #flow { width:100%; aspect-ratio:16/10; display:block; background:#0b111d; border:1px solid #223047; border-radius:14px; }
+  label { display:block; margin:14px 0 4px; font-size:14px; }
+  label b { float:right; color:#4cc9f0; }
+  input[type=range] { width:100%; accent-color:#4cc9f0; }
+  .presets { display:flex; flex-wrap:wrap; gap:6px; }
+  button { background:#1a2740; color:#e6edf3; border:1px solid #2e405f; border-radius:8px; padding:7px 10px; cursor:pointer; }
+  button:hover { border-color:#4cc9f0; }
+  .stats { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:16px; }
+  .stat { background:#0b111d; border-radius:10px; padding:10px; font-size:12px; color:#8b98a9; }
+  .stat span { display:block; font-size:22px; color:#e6edf3; margin-top:2px; }
+  #warn { margin-top:12px; font-size:13px; min-height:36px; }
+  #curve { width:100%; height:180px; display:block; margin-top:8px; }
+  footer { text-align:center; color:#8b98a9; font-size:12px; padding:0 16px 24px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>✈️ Airfoil Visualizer</h1>
+  <p>Change the shape of a wing and see how its lift changes</p>
+</header>
+<main>
+  <div>
+    <canvas id="flow"></canvas>
+    <div class="card" style="margin-top:16px">
+      Lift coefficient vs angle of attack
+      <canvas id="curve"></canvas>
+    </div>
+  </div>
+  <div class="card">
+    <div class="presets">
+      <button data-p="0,4,12">Symmetric 0012</button>
+      <button data-p="2,4,12">Classic 2412</button>
+      <button data-p="4,4,15">High lift 4415</button>
+    </div>
+    <label>Angle of attack <b id="aV"></b></label>
+    <input type="range" id="a" min="-10" max="25" step="0.5" value="5">
+    <label>Camber (curve) <b id="mV"></b></label>
+    <input type="range" id="m" min="0" max="6" step="1" value="2">
+    <label>Position of max camber <b id="pV"></b></label>
+    <input type="range" id="p" min="2" max="7" step="1" value="4">
+    <label>Thickness <b id="tV"></b></label>
+    <input type="range" id="t" min="6" max="24" step="1" value="12">
+    <div class="stats">
+      <div class="stat">Airfoil<span id="name"></span></div>
+      <div class="stat">Lift coefficient<span id="cl"></span></div>
+      <div class="stat">Zero-lift angle<span id="a0"></span></div>
+      <div class="stat">Status<span id="status"></span></div>
+    </div>
+    <div id="warn"></div>
+  </div>
+</main>
+<footer>Educational model: NACA 4-digit shapes + vortex lattice method on the camber line. Ignores viscosity, and thickness does not affect the calculated lift. Stall at 15° is a rough marker.</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const N = 30, STALL = 15, RAD = Math.PI/180;
+let S = {}, G0 = [], G1 = [], vort = [], parts = [];
+
+function camber(x, m, p) {
+  if (!m) return [0, 0];
+  return x < p
+    ? [m/(p*p)*(2*p*x - x*x), 2*m/(p*p)*(p - x)]
+    : [m/((1-p)**2)*(1 - 2*p + 2*p*x - x*x), 2*m/((1-p)**2)*(p - x)];
+}
+function solve(A, b) {
+  const n = b.length, M = A.map((r, i) => [...r, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let k = c;
+    for (let r = c+1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[k][c])) k = r;
+    [M[c], M[k]] = [M[k], M[c]];
+    for (let r = c+1; r < n; r++) {
+      const f = M[r][c]/M[c][c];
+      for (let j = c; j <= n; j++) M[r][j] -= f*M[c][j];
+    }
+  }
+  const x = Array(n);
+  for (let i = n-1; i >= 0; i--) {
+    let s = M[i][n];
+    for (let j = i+1; j < n; j++) s -= M[i][j]*x[j];
+    x[i] = s/M[i][i];
+  }
+  return x;
+}
+function lattice(m, p) {
+  vort = []; const A = [], b0 = [], b1 = [], col = [];
+  for (let i = 0; i < N; i++) {
+    const f = u => (1 - Math.cos(Math.PI*u/N))/2;
+    const x1 = f(i), x2 = f(i+1);
+    const xv = x1 + .25*(x2-x1), xc = x1 + .75*(x2-x1);
+    vort.push([xv, camber(xv, m, p)[0]]);
+    col.push([xc, ...camber(xc, m, p)]);
+  }
+  for (const [x, y, s] of col) {
+    A.push(vort.map(([vx, vy]) => {
+      const dx = x-vx, dy = y-vy, k = 1/(2*Math.PI*(dx*dx+dy*dy));
+      return -s*(k*dy) + (-k*dx);
+    }));
+    b0.push(s); b1.push(-1);
+  }
+  G0 = solve(A, b0); G1 = solve(A, b1);
+}
+const clAt = deg => {
+  const a = deg*RAD;
+  return 2*G0.reduce((s, g, i) => s + g*Math.cos(a) + G1[i]*Math.sin(a), 0);
+};
+
+function update() {
+  S = { a:+$('a').value, m:$('m').value/100, p:$('p').value/10, t:$('t').value/100 };
+  lattice(S.m, S.p);
+  S.G = G0.map((g, i) => g*Math.cos(S.a*RAD) + G1[i]*Math.sin(S.a*RAD));
+  let lo = -20, hi = 20;
+  for (let i = 0; i < 40; i++) { const mid = (lo+hi)/2; clAt(mid) > 0 ? hi = mid : lo = mid; }
+  S.a0 = (lo+hi)/2;
+  $('aV').textContent = S.a + '°';
+  $('mV').textContent = $('m').value + '%';
+  $('pV').textContent = $('p').value*10 + '% of chord';
+  $('tV').textContent = $('t').value + '%';
+  $('name').textContent = 'NACA ' + $('m').value + (S.m ? $('p').value : '0') + String($('t').value).padStart(2, '0');
+  $('a0').textContent = (Math.abs(S.a0) < .05 ? 0 : S.a0).toFixed(1) + '°';
+  const stall = Math.abs(S.a) > STALL;
+  $('cl').textContent = stall ? '—' : clAt(S.a).toFixed(2);
+  $('status').textContent = stall ? '🔴 Stall' : Math.abs(S.a) > 12 ? '🟡 Near stall' : '🟢 Flying';
+  $('warn').textContent = stall ? 'At this angle air usually separates from the wing and lift drops. This simple model cannot calculate that.' : '';
+  drawCurve();
+}
+
+function size(c) {
+  const r = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== Math.round(w*r) || c.height !== Math.round(h*r)) { c.width = Math.round(w*r); c.height = Math.round(h*r); }
+  const g = c.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0);
+  return [g, w, h];
+}
+function drawCurve() {
+  const [g, w, h] = size($('curve'));
+  g.clearRect(0, 0, w, h);
+  const X = a => 38 + (a+10)/35*(w-50), Y = c => h-24 - (c+1.5)/4.5*(h-34);
+  g.fillStyle = 'rgba(255,80,80,.10)'; g.fillRect(X(STALL), 10, X(25)-X(STALL), h-34);
+  g.font = '11px system-ui'; g.strokeStyle = '#223047'; g.lineWidth = 1;
+  g.textAlign = 'center';
+  for (let a = -10; a <= 25; a += 5) {
+    g.beginPath(); g.moveTo(X(a), 10); g.lineTo(X(a), h-24); g.stroke();
+    g.fillStyle = '#8b98a9'; g.fillText(a+'°', X(a), h-8);
+  }
+  g.textAlign = 'right';
+  for (let c = -1; c <= 3; c++) {
+    g.beginPath(); g.moveTo(38, Y(c)); g.lineTo(w-12, Y(c)); g.stroke();
+    g.fillText(c, 30, Y(c)+4);
+  }
+  g.strokeStyle = '#4cc9f0'; g.lineWidth = 2; g.beginPath();
+  g.moveTo(X(-10), Y(clAt(-10))); g.lineTo(X(STALL), Y(clAt(STALL))); g.stroke();
+  g.fillStyle = '#ff6b6b'; g.textAlign = 'center'; g.fillText('stall', X(20), 24);
+  if (Math.abs(S.a) <= STALL) {
+    g.fillStyle = '#ffd166'; g.beginPath(); g.arc(X(S.a), Y(clAt(S.a)), 6, 0, 7); g.fill();
+  }
+}
+
+function velocity(x, y) {
+  const a = S.a*RAD; let u = Math.cos(a), v = Math.sin(a);
+  for (let i = 0; i < N; i++) {
+    const dx = x-vort[i][0], dy = y-vort[i][1], k = S.G[i]/(2*Math.PI*(dx*dx+dy*dy+.0008));
+    u += k*dy; v -= k*dx;
+  }
+  return [u, v];
+}
+function frame() {
+  const [g, w, h] = size($('flow'));
+  g.fillStyle = 'rgba(11,17,29,.18)'; g.fillRect(0, 0, w, h);
+  const s = w*.42, a = S.a*RAD, c = Math.cos(a), n = Math.sin(a);
+  // body coordinates -> screen (wing pitches about its quarter chord, wind is horizontal)
+  const T = (x, y) => [w*.4 + ((x-.25)*c + y*n)*s, h*.5 - (-(x-.25)*n + y*c)*s];
+  const B = (px, py) => { const X = (px-w*.4)/s, Y = (h*.5-py)/s; return [.25 + X*c - Y*n, X*n + Y*c]; };
+  while (parts.length < 260) parts.push({x:Math.random()*w, y:Math.random()*h});
+  g.lineWidth = 1.3;
+  for (const q of parts) {
+    const [bx, by] = B(q.x, q.y), [bu, bv] = velocity(bx, by);
+    const u = bu*c + bv*n, v = -bu*n + bv*c, sp = Math.hypot(u, v);
+    const k = 2.6*Math.min(1, 2.5/sp), nx = q.x + u*k, ny = q.y - v*k;
+    g.strokeStyle = `hsl(${Math.max(0, Math.min(240, 190 - (sp-1)*260))},85%,62%)`;
+    g.beginPath(); g.moveTo(q.x, q.y); g.lineTo(nx, ny); g.stroke();
+    q.x = nx; q.y = ny;
+    if (nx > w || nx < 0 || ny < 0 || ny > h || Math.random() < .006) { q.x = Math.random() < .7 ? 0 : Math.random()*w; q.y = Math.random()*h; }
+  }
+  const up = [], dn = [];
+  for (let i = 0; i <= 80; i++) {
+    const x = (1 - Math.cos(Math.PI*i/80))/2;
+    const yt = 5*S.t*(.2969*Math.sqrt(x) - .1260*x - .3516*x*x + .2843*x**3 - .1036*x**4);
+    const [yc, d] = camber(x, S.m, S.p), th = Math.atan(d);
+    up.push(T(x - yt*Math.sin(th), yc + yt*Math.cos(th)));
+    dn.push(T(x + yt*Math.sin(th), yc - yt*Math.cos(th)));
+  }
+  g.beginPath();
+  [...up, ...dn.reverse()].forEach(([x, y]) => g.lineTo(x, y));
+  g.closePath();
+  g.fillStyle = Math.abs(S.a) > STALL ? '#6b2b33' : '#cbd5e1'; g.fill();
+  g.strokeStyle = '#4cc9f0'; g.stroke();
+  requestAnimationFrame(frame);
+}
+
+document.querySelectorAll('input').forEach(e => e.oninput = update);
+document.querySelectorAll('[data-p]').forEach(b => b.onclick = () => {
+  [$('m').value, $('p').value, $('t').value] = b.dataset.p.split(',');
+  update();
+});
+addEventListener('resize', drawCurve);
+update();
+frame();
+</script>
+</body>
+</html>
